@@ -288,7 +288,6 @@ def wants_audio_response(message):
 
 
 VOICE_PROFILES = {
-    # Mantém os perfis de voz da versão que já tinha sido testada e aprovada.
     "sombria": {"voice": "pt-BR-AntonioNeural", "rate": "-12%", "pitch": "-18Hz"},
     "alegre": {"voice": "pt-BR-AntonioNeural", "rate": "+12%", "pitch": "+8Hz"},
     "crianca": {"voice": "pt-BR-LeticiaNeural", "rate": "+5%", "pitch": "+12Hz"},
@@ -297,7 +296,6 @@ VOICE_PROFILES = {
     "mulher-irritada": {"voice": "pt-BR-ThalitaNeural", "rate": "+8%", "pitch": "+1Hz"},
     "calma": {"voice": "pt-BR-YaraNeural", "rate": "-10%", "pitch": "-2Hz"},
 }
-
 
 ACCENT_ALIASES = {
     "brasil": "brasil", "portugal": "portugal",
@@ -336,7 +334,7 @@ def apply_regional_pronunciation(text, accent):
     return text
 
 
-def synthesize_voice(text, profile_name="calma", accent="brasil", speed=1.0):
+def synthesize_voice(text, profile_name="calma", accent="brasil"):
     """Gera MP3 com voz neural gratuita via Edge TTS, sem chave de API."""
     accent = ACCENT_ALIASES.get(str(accent or "brasil").strip().casefold(), "brasil")
     profile = VOICE_PROFILES.get(profile_name, VOICE_PROFILES["calma"])
@@ -348,16 +346,6 @@ def synthesize_voice(text, profile_name="calma", accent="brasil", speed=1.0):
     clean_text = apply_regional_pronunciation(clean_text[:12000], accent)
     rate = profile["rate"]
     pitch = profile["pitch"]
-    try:
-        speed = float(speed)
-    except (TypeError, ValueError):
-        speed = 1.0
-    speed = max(0.7, min(1.4, speed))
-    base_rate_match = re.match(r"[+-]?\d+", rate)
-    base_rate = int(base_rate_match.group(0)) if base_rate_match else 0
-    effective_rate = round(base_rate + ((speed - 1.0) * 100))
-    effective_rate = max(-50, min(50, effective_rate))
-    rate = "{}%".format(effective_rate)
     if accent == "baiano":
         rate_match = re.match(r"[+-]?\d+", rate)
         pitch_match = re.match(r"[+-]?\d+", pitch)
@@ -374,8 +362,6 @@ def synthesize_voice(text, profile_name="calma", accent="brasil", speed=1.0):
             pitch=pitch,
             volume="+0%",
         )
-        # Salva o MP3 completo para manter a mesma síntese contínua que já
-        # funcionava bem antes; o navegador reproduz um único áudio por resposta.
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temp_file:
             temp_path = temp_file.name
         try:
@@ -409,13 +395,8 @@ def sintetizar_voz():
         return jsonify({"error": "Perfil de voz não reconhecido."}), 400
     if accent not in ACCENT_LOCALES:
         return jsonify({"error": "Sotaque/variante de português não reconhecido."}), 400
-    speed = data.get("speed", 1.0)
     try:
-        speed = max(0.7, min(1.4, float(speed)))
-    except (TypeError, ValueError):
-        return jsonify({"error": "Velocidade de voz inválida."}), 400
-    try:
-        audio_bytes = synthesize_voice(text, profile, accent, speed)
+        audio_bytes = synthesize_voice(text, profile, accent)
         return jsonify({
             "audio": "data:audio/mpeg;base64," + base64.b64encode(audio_bytes).decode("ascii"),
             "profile": profile,
@@ -486,34 +467,22 @@ def extract_legacy_doc_text(file_bytes):
 
 
 def prepare_spoken_text(text):
-    """Prepara o texto para uma fala mais natural, preservando pausas entre ideias."""
+    """Remove Markdown e símbolos que não devem ser pronunciados pelo TTS."""
     cleaned = str(text or "")
-    cleaned = re.sub(r"\x60{3}.*?\x60{3}", ". ", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"\x60{3}.*?\x60{3}", " ", cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"\x60([^\x60]+)\x60", r"\1", cleaned)
-    cleaned = re.sub(r"!?[\[]([^\]]+)[\)]([^)]*)", r"\1", cleaned)
+    cleaned = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
     cleaned = re.sub(r"https?://\S+", "", cleaned)
-
-    # Títulos e listas precisam virar pequenas pausas/frases, em vez de
-    # desaparecerem e juntarem duas ideias na mesma fala.
     cleaned = re.sub(r"(?m)^\s*#{1,6}\s+", "", cleaned)
     cleaned = re.sub(r"(?m)^\s*>+\s?", "", cleaned)
-    cleaned = re.sub(r"(?m)^\s*[-*+]\s+", ". ", cleaned)
-    cleaned = re.sub(r"(?m)^\s*\d+[.)]\s+", ". ", cleaned)
-
     cleaned = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", cleaned)
     cleaned = re.sub(r"_{1,2}([^_]+)_{1,2}", r"\1", cleaned)
     cleaned = re.sub(r"~~([^~]+)~~", r"\1", cleaned)
+    cleaned = re.sub(r"(?m)^\s*[-*+]\s+", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*\d+[.)]\s+", "", cleaned)
     cleaned = re.sub(r"[*_~#|]", " ", cleaned)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
-
-    # Quebras de linha representam mudança de ideia; mantemos uma pausa curta.
-    cleaned = re.sub(r"\r?\n+", ". ", cleaned)
-    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
-    cleaned = re.sub(r"([,.;:!?]){2,}", lambda match: match.group(0)[0], cleaned)
-    cleaned = re.sub(r"\.{2,}", ".", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned)
-
-    return cleaned.strip(" .,:;\t\n")
+    return re.sub(r"\s+", " ", cleaned).strip(" .,:;\t\n")
 
 
 def prepare_document(upload):
@@ -632,7 +601,7 @@ def call_gemini(message, conversation, documents, audio_parts=None, conversation
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {
             "temperature": 0.4,
-            "maxOutputTokens": 768 if conversation_mode else 3072,
+            "maxOutputTokens": 4096,
             "responseMimeType": "application/json",
             "responseJsonSchema": {
                 "type": "object",
@@ -651,21 +620,21 @@ def call_gemini(message, conversation, documents, audio_parts=None, conversation
     authentication_statuses = {401, 403}
 
     try:
-        max_retries = int(os.environ.get("GEMINI_MODEL_RETRIES", "0"))
+        max_retries = int(os.environ.get("GEMINI_MODEL_RETRIES", "2"))
     except ValueError:
-        max_retries = 0
+        max_retries = 2
     max_retries = max(0, min(max_retries, 3))
 
     try:
-        request_timeout = float(os.environ.get("GEMINI_REQUEST_TIMEOUT_SECONDS", "15"))
+        request_timeout = float(os.environ.get("GEMINI_REQUEST_TIMEOUT_SECONDS", "45"))
     except ValueError:
-        request_timeout = 15.0
+        request_timeout = 45.0
     request_timeout = max(5.0, min(request_timeout, 90.0))
 
     try:
-        total_budget = float(os.environ.get("GEMINI_FALLBACK_BUDGET_SECONDS", "50"))
+        total_budget = float(os.environ.get("GEMINI_FALLBACK_BUDGET_SECONDS", "240"))
     except ValueError:
-        total_budget = 50.0
+        total_budget = 240.0
     total_budget = max(15.0, min(total_budget, 300.0))
 
     deadline = time.monotonic() + total_budget
