@@ -1963,9 +1963,13 @@
 
       async function requestVoiceChunk(text) {
         const accessPassword = sessionStorage.getItem(ACCESS_PASSWORD_KEY);
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 20000);
+        if (!accessPassword) {
+          lastVoiceError = "Sua sessão expirou. Atualize a página e informe a senha novamente.";
+          throw new Error(lastVoiceError);
+        }
         lastVoiceError = "";
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 60000);
         try {
           const response = await fetch(VOICE_API_URL, {
             method: "POST",
@@ -1979,21 +1983,20 @@
               access_password: accessPassword
             })
           });
+          const data = await response.json().catch(() => ({}));
           if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
             if (response.status === 401) sessionStorage.removeItem(ACCESS_PASSWORD_KEY);
-            throw new Error(errorData.error || "Não foi possível gerar o áudio.");
+            throw new Error(data.error || `O serviço de voz respondeu com HTTP ${response.status}.`);
           }
-          const data = await response.json();
           if (typeof data.audio !== "string" || !data.audio.startsWith("data:audio/")) {
-            throw new Error("O servidor não retornou um áudio válido.");
+            throw new Error("O servidor respondeu, mas não enviou um arquivo de áudio válido.");
           }
           return data.audio;
         } catch (error) {
           lastVoiceError = error.name === "AbortError"
-            ? "A geração neural demorou mais de 20 segundos."
-            : (error.message || "Falha desconhecida na síntese neural.");
-          throw error;
+            ? "A geração da voz ultrapassou 60 segundos e foi interrompida."
+            : (error.message || "Falha desconhecida ao solicitar a voz neural.");
+          throw new Error(lastVoiceError);
         } finally {
           clearTimeout(timeoutId);
         }
@@ -2006,14 +2009,18 @@
         }
         currentVoiceAudio = new Audio(audioData);
         currentVoiceAudio.preload = "auto";
-        await new Promise((resolve, reject) => {
-          currentVoiceAudio.onended = resolve;
-          currentVoiceAudio.onerror = () => reject(new Error("Falha ao reproduzir trecho de áudio."));
-          currentVoiceAudio.play().catch(reject);
-        });
+        try {
+          await currentVoiceAudio.play();
+          return true;
+        } catch (error) {
+          lastVoiceError = error.name === "NotAllowedError"
+            ? "O navegador bloqueou a reprodução automática. Clique em Reproduzir novamente."
+            : (error.message || "O navegador não conseguiu reproduzir o áudio.");
+          throw new Error(lastVoiceError);
+        }
       }
 
-      async function playGeneratedVoice() {
+      function playGeneratedVoice() {
         if (!lastGeneratedVoiceData.length) return false;
         try {
           for (const audioData of lastGeneratedVoiceData) await playAudioData(audioData);
