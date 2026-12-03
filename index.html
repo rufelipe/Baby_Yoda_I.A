@@ -2020,7 +2020,7 @@
         }
       }
 
-      function playGeneratedVoice() {
+      async function playGeneratedVoice() {
         if (!lastGeneratedVoiceData.length) return false;
         try {
           for (const audioData of lastGeneratedVoiceData) await playAudioData(audioData);
